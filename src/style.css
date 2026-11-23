@@ -311,8 +311,9 @@ body.theme-ocean .falling-character {
 
 .vk-btn {
     flex: 1;
-    max-width: 60px;
-    height: 45px;
+    max-width: 64px;
+    height: 48px; /* 觸控面積至少 44px 高 */
+    touch-action: manipulation;
     background: rgba(255, 255, 255, 0.15);
     border: 1px solid rgba(255, 255, 255, 0.3);
     border-radius: 8px;
@@ -411,4 +412,31 @@ body.theme-light .site-footer__version { color: #0369a1; background: #ffffff; bo
 
 @media print {
     .site-footer { display: none; }
+}
+
+/* --- v1.3.2 觸控與打錯回饋 --- */
+button {
+    touch-action: manipulation;
+}
+
+#keyboard-toggle,
+#fullscreen-toggle,
+#tts-toggle {
+    min-width: 44px;
+    min-height: 44px;
+}
+
+@keyframes input-shake {
+    0%, 100% { transform: translateX(0); }
+    20% { transform: translateX(-8px); }
+    40% { transform: translateX(8px); }
+    60% { transform: translateX(-5px); }
+    80% { transform: translateX(5px); }
+}
+
+#input-field.input-wrong {
+    animation: input-shake 0.3s ease-in-out;
+    border-color: #f87171;
+    box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.6);
+    background-color: rgba(127, 29, 29, 0.6);
 }

@@ -124,6 +124,18 @@ let timeLeft = 180;
 let timer;
 let initialCharactersOnScreen = 4; // 減少初始數量
 let isComposing = false; // 用於追蹤注音輸入法組字狀態
+let paused = false; // 分頁隱藏／切換 App 時暫停遊戲
+let pauseStartedAt = 0;
+let deadline = 0; // 倒數結束的時間戳（避免 setInterval 被瀏覽器節流而變慢）
+let remainingMs = 0;
+let initSpawnTimers = []; // 開局逐個生成初始字的 setTimeout id
+
+// 震動回饋（有支援才震動）
+function vibrate(ms) {
+    if (navigator.vibrate) {
+        try { navigator.vibrate(ms); } catch (e) { /* 忽略 */ }
+    }
+}
 
 const startScreen = document.getElementById('start-screen');
 const startButton = document.getElementById('start-button');
@@ -242,6 +254,16 @@ const bopomofoLayout = [
     [{ k: 'z', v: 'ㄈ' }, { k: 'x', v: 'ㄌ' }, { k: 'c', v: 'ㄏ' }, { k: 'v', v: 'ㄒ' }, { k: 'b', v: 'ㄖ' }, { k: 'n', v: 'ㄙ' }, { k: 'm', v: 'ㄩ' }, { k: ',', v: 'ㄝ' }, { k: '.', v: 'ㄡ' }, { k: '/', v: 'ㄥ' }]
 ];
 
+// 使用自製虛擬鍵盤時，不要叫出系統鍵盤（inputmode="none"）；實體鍵盤打字不受影響
+function focusForVirtualKey() {
+    if (inputField.getAttribute('inputmode') !== 'none') {
+        inputField.setAttribute('inputmode', 'none');
+    }
+    if (document.activeElement !== inputField) {
+        inputField.focus({ preventScroll: true });
+    }
+}
+
 function initVirtualKeyboard() {
     if (!vkElement) return;
     bopomofoLayout.forEach(row => {
@@ -255,7 +277,7 @@ function initVirtualKeyboard() {
 
             const handlePress = (e) => {
                 e.preventDefault();
-                inputField.focus();
+                focusForVirtualKey();
 
                 inputField.value += keyData.v;
 
@@ -284,7 +306,7 @@ function initVirtualKeyboard() {
     spaceBtn.textContent = '空白鍵 (一聲)';
     const handleSpace = (e) => {
         e.preventDefault();
-        inputField.focus();
+        focusForVirtualKey();
         inputField.value += ' ';
         inputField.dispatchEvent(new Event('input', { bubbles: true }));
         spaceBtn.classList.add('active');
@@ -299,7 +321,7 @@ function initVirtualKeyboard() {
     backspaceBtn.innerHTML = '<i class="fas fa-backspace"></i>';
     const handleBackspace = (e) => {
         e.preventDefault();
-        inputField.focus();
+        focusForVirtualKey();
         inputField.value = inputField.value.slice(0, -1);
         inputField.dispatchEvent(new Event('input', { bubbles: true }));
         backspaceBtn.classList.add('active');
@@ -316,6 +338,18 @@ if (kbToggle) {
     initVirtualKeyboard();
     kbToggle.addEventListener('click', () => {
         kbContainer.classList.toggle('translate-y-full');
+        const kbOpen = !kbContainer.classList.contains('translate-y-full');
+        if (kbOpen) {
+            // 開啟虛擬鍵盤：關掉系統鍵盤；若系統鍵盤已彈出，先失焦再聚焦讓它收起
+            inputField.setAttribute('inputmode', 'none');
+            if (document.activeElement === inputField) {
+                inputField.blur();
+                inputField.focus({ preventScroll: true });
+            }
+        } else {
+            // 關閉虛擬鍵盤：恢復一般輸入（手機可用系統鍵盤）
+            inputField.removeAttribute('inputmode');
+        }
     });
 }
 
@@ -483,7 +517,7 @@ function startSpawning() {
     const baseInterval = settings.spawnInterval || 3000;
 
     const spawn = () => {
-        if (!gameActive) return;
+        if (!gameActive || paused) return;
 
         // 限制畫面上字元數上限，避免三年級小學生壓力過大
         const maxOnScreen = currentDifficulty === 'beginner' ? 5 : (currentDifficulty === 'easy' ? 8 : 12);
@@ -499,7 +533,69 @@ function startSpawning() {
     spawn();
 }
 
+function clearInitSpawnTimers() {
+    initSpawnTimers.forEach(id => clearTimeout(id));
+    initSpawnTimers = [];
+}
+
+function updateTimerDisplay() {
+    const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    if (left !== timeLeft) {
+        timeLeft = left;
+        timerElement.textContent = timeLeft;
+        if (timeLeft <= 10 && timeLeft > 0) {
+            audio.playTick();
+        }
+    }
+    if (left <= 0) {
+        endGame("時間到！");
+    }
+}
+
+function startCountdown() {
+    if (timer) clearInterval(timer);
+    timer = setInterval(updateTimerDisplay, 250);
+}
+
+function pauseGame() {
+    if (!gameActive || paused) return;
+    paused = true;
+    pauseStartedAt = Date.now();
+    remainingMs = Math.max(0, deadline - pauseStartedAt);
+    if (timer) clearInterval(timer);
+    if (spawnTimer) clearTimeout(spawnTimer);
+    clearInitSpawnTimers();
+    charactersContainer.querySelectorAll('.falling-character').forEach(el => {
+        el.style.animationPlayState = 'paused';
+    });
+    audio.pauseBGM();
+}
+
+function resumeGame() {
+    if (!gameActive || !paused) return;
+    paused = false;
+    const pausedFor = Date.now() - pauseStartedAt;
+    // 暫停的時間不算進字元飄落時間（速度加分與命中優先順序）
+    fallingCharacters.forEach(fc => { fc.startTime += pausedFor; });
+    deadline = Date.now() + remainingMs;
+    charactersContainer.querySelectorAll('.falling-character').forEach(el => {
+        el.style.animationPlayState = 'running';
+    });
+    startCountdown();
+    startSpawning();
+    audio.resumeBGM();
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) pauseGame();
+    else resumeGame();
+});
+
 function startGame() {
+    // 在使用者點擊（手勢）當下建立並啟用 AudioContext，避免 iOS／Safari 整局無聲
+    audio.unlock();
+    paused = false;
+    clearInitSpawnTimers();
     startScreen.classList.add('hidden');
     gameContainer.classList.remove('hidden');
     gameOverScreen.classList.add('hidden');
@@ -521,16 +617,8 @@ function startGame() {
     if (timer) clearInterval(timer);
     if (spawnTimer) clearTimeout(spawnTimer);
 
-    timer = setInterval(() => {
-        timeLeft--;
-        timerElement.textContent = timeLeft;
-        if (timeLeft <= 10 && timeLeft > 0) {
-            audio.playTick();
-        }
-        if (timeLeft <= 0) {
-            endGame("時間到！");
-        }
-    }, 1000);
+    deadline = Date.now() + timeLeft * 1000;
+    startCountdown();
 
     startSpawning(); // 開始定時生成
     audio.playRandomBGM(); // 播放隨機背景音樂
@@ -546,9 +634,9 @@ function startGame() {
 
     const initialCount = currentDifficulty === 'beginner' ? 2 : initialCharactersOnScreen;
     for (let i = 0; i < initialCount; i++) {
-        setTimeout(() => {
-            if (gameActive) spawnNewCharacter();
-        }, i * (currentDifficulty === 'beginner' ? 2000 : 1000)); // 初學者模式加長開局間隔並減少數量
+        initSpawnTimers.push(setTimeout(() => {
+            if (gameActive && !paused) spawnNewCharacter();
+        }, i * (currentDifficulty === 'beginner' ? 2000 : 1000))); // 初學者模式加長開局間隔並減少數量
     }
 }
 
@@ -558,7 +646,7 @@ function setupInputListeners() {
 
     const inputHandler = (e) => {
         // 對於非組字輸入(如英文鍵盤)，即時處理
-        if (!isComposing) {
+        if (!isComposing && !e.isComposing) {
             processInput(e.target.value);
         }
     };
@@ -641,6 +729,7 @@ function handleSuccess(fc) {
 
     fc.element.classList.add('hit');
     audio.playHit();
+    vibrate(10);
     setMascotState('happy', 1000); // 擊中吉祥物開心跳躍
 
     // 成功擊中後進行 TTS 語音朗讀
@@ -688,8 +777,37 @@ function handleSuccess(fc) {
     }
 }
 
+// 目前輸入是否為畫面上任何一個目標的前綴（含中文字、注音、英文按鍵三種寫法）
+function isPrefixOfAnyTarget(typedValue) {
+    const exactTyped = typedValue.trim();
+    const cleanedTyped = typedValue.replace(/[\s()]/g, '').toLowerCase();
+    let hasTarget = false;
+    for (const fc of fallingCharacters) {
+        if (!fc.element.parentNode) continue;
+        hasTarget = true;
+        const cleanedFcEnglish = fc.englishKeys.replace(/[\s()]/g, '').toLowerCase();
+        if (fc.bopomofo.startsWith(exactTyped) || fc.char.startsWith(exactTyped) ||
+            cleanedFcEnglish.startsWith(cleanedTyped)) {
+            return true;
+        }
+    }
+    // 畫面上沒有任何目標時不判錯（例如剛好在生成空檔）
+    return !hasTarget;
+}
+
+// 打錯：輸入框閃紅抖動、播錯誤音、震動並自動清空
+function handleWrongInput() {
+    audio.playWrong();
+    vibrate(30);
+    inputField.classList.remove('input-wrong');
+    void inputField.offsetWidth; // 重新觸發動畫
+    inputField.classList.add('input-wrong');
+    inputField.value = '';
+    setTimeout(() => inputField.classList.remove('input-wrong'), 350);
+}
+
 function processInput(inputValue) {
-    if (!inputValue || !gameActive) return;
+    if (!inputValue || !gameActive || paused) return;
 
     const targetFc = findMatchingChar(inputValue);
 
@@ -699,6 +817,9 @@ function processInput(inputValue) {
         if (!isComposing) {
             inputField.value = '';
         }
+    } else if (!isComposing && !isPrefixOfAnyTarget(inputValue)) {
+        // 組字中（注音輸入法選字尚未完成）不判錯，避免打斷輸入法
+        handleWrongInput();
     }
 }
 
@@ -708,6 +829,8 @@ function endGame(reason = "遊戲結束！") {
     audio.stopBGM(); // 停止背景音樂
     if (timer) clearInterval(timer);
     if (spawnTimer) clearTimeout(spawnTimer);
+    clearInitSpawnTimers();
+    paused = false;
     audio.playGameOver();
 
     gameOverScreen.classList.remove('hidden');
